@@ -42,6 +42,7 @@ import {
   YouTubePlayer,
   type YouTubePlayerRef,
 } from "@/components/watch/youtube-player";
+import { NotesOverlay } from "@/components/watch/notes-overlay";
 import { MarkdownRenderer } from "@/components/common/markdown-renderer";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -217,6 +218,37 @@ export default function WatchPage() {
   const [isTheaterMode, setIsTheaterMode] = React.useState(false);
   const [isNotesExpanded, setIsNotesExpanded] = React.useState(false);
 
+  // In-Player Floating Overlay & Container Fullscreen State
+  const playerContainerRef = React.useRef<HTMLDivElement>(null);
+  const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [isOverlayOpen, setIsOverlayOpen] = React.useState(false);
+  const [isOverlayMinimized, setIsOverlayMinimized] = React.useState(false);
+
+  // Synchronize fullscreen state with standard Fullscreen API
+  React.useEffect(() => {
+    const handleFullscreenChange = () => {
+      const isCurrent =
+        document.fullscreenElement === playerContainerRef.current ||
+        Boolean(playerContainerRef.current?.contains(document.fullscreenElement));
+      setIsFullscreen(isCurrent);
+    };
+
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
+
+  // Toggle container-level fullscreen
+  const handleToggleFullscreen = React.useCallback(() => {
+    if (!playerContainerRef.current) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      playerContainerRef.current.requestFullscreen().catch(() => {});
+    }
+  }, []);
+
   // Secondary actions dropdown & copy feedback
   const [isActionsOpen, setIsActionsOpen] = React.useState(false);
   const actionsRef = React.useRef<HTMLDivElement>(null);
@@ -338,9 +370,17 @@ export default function WatchPage() {
     }
   }, [upNextVideos, router]);
 
-  // Page-level Shortcuts (n for next queued video, p for replay)
+  // Page-level Shortcuts (Alt+N for notes overlay, f for fullscreen, n for queue, p for replay)
   React.useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      // Global shortcut Alt+N / Option+N: Toggle Live Notes Overlay
+      if (e.altKey && (e.key === "n" || e.key === "N")) {
+        e.preventDefault();
+        setIsOverlayOpen((prev) => !prev);
+        setIsOverlayMinimized(false);
+        return;
+      }
+
       const activeTag = (document.activeElement?.tagName || "").toLowerCase();
       const isInputActive =
         activeTag === "input" ||
@@ -351,7 +391,10 @@ export default function WatchPage() {
         return;
       }
 
-      if (e.key === "n" || e.key === "N") {
+      if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        handleToggleFullscreen();
+      } else if (e.key === "n" || e.key === "N") {
         e.preventDefault();
         handleNextVideo();
       } else if (e.key === "p" || e.key === "P") {
@@ -362,7 +405,7 @@ export default function WatchPage() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleNextVideo, handleReplay]);
+  }, [handleNextVideo, handleReplay, handleToggleFullscreen]);
 
   // Periodic throttled progress save (every 10s while playing)
   const syncProgress = React.useCallback(
@@ -544,6 +587,15 @@ export default function WatchPage() {
       }, 1500);
     },
     [video?.id, updateNotesMutation],
+  );
+
+  // Sync notes from floating overlay to page state and trigger auto-save
+  const handleNotesChangeFromOverlay = React.useCallback(
+    (newVal: string) => {
+      setNotesContent(newVal);
+      triggerAutoSave(newVal);
+    },
+    [triggerAutoSave],
   );
 
   // Insert current live timestamp into notes editor at caret position
@@ -806,19 +858,136 @@ export default function WatchPage() {
                 : "lg:col-span-12",
             )}
           >
-            {/* Embedded YouTube Player with Ambient Backdrop Glow & Floating Resume Pill */}
-            <div className="relative group">
-              <div className="pointer-events-none absolute -inset-1 rounded-xl bg-gradient-to-r from-primary/15 via-accent/10 to-primary/15 blur-xl opacity-50 group-hover:opacity-75 transition-opacity" />
-              <div className="relative">
+            {/* Embedded YouTube Player with Ambient Backdrop Glow & Floating Overlays */}
+            <div
+              ref={playerContainerRef}
+              className={cn(
+                "relative transition-all duration-200",
+                isFullscreen
+                  ? "fixed inset-0 z-50 bg-black flex items-center justify-center w-screen h-screen overflow-hidden"
+                  : "group",
+              )}
+            >
+              {!isFullscreen && (
+                <div className="pointer-events-none absolute -inset-1 rounded-xl bg-gradient-to-r from-primary/15 via-accent/10 to-primary/15 blur-xl opacity-50 group-hover:opacity-75 transition-opacity" />
+              )}
+              <div
+                className={cn(
+                  "relative w-full",
+                  isFullscreen ? "h-full flex items-center justify-center" : "",
+                )}
+              >
                 <YouTubePlayer
                   ref={playerRef}
                   youtubeVideoId={video.youtubeVideoId}
                   title={video.title}
                   url={video.url}
                   startSeconds={initialStartSeconds}
+                  isFullscreen={isFullscreen}
+                  onRequestFullscreen={handleToggleFullscreen}
                   onTimeUpdate={handleTimeUpdate}
                   onStateChange={handleStateChange}
                   onEnded={handleEnded}
+                />
+
+                {/* In-Player Fullscreen Button on Top-Left Hover */}
+                <div
+                  className={cn(
+                    "absolute z-30 transition-opacity duration-200 select-none",
+                    isFullscreen
+                      ? "top-4 left-4 opacity-80 hover:opacity-100"
+                      : "top-3 left-3 opacity-0 group-hover:opacity-100 hover:opacity-100",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={handleToggleFullscreen}
+                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-1/90 backdrop-blur-md border border-border-strong shadow-brutal text-xs font-bold text-foreground hover:text-primary transition-all cursor-pointer"
+                    title={
+                      isFullscreen
+                        ? "Exit Fullscreen (F)"
+                        : "Fullscreen with Notes Overlay (F)"
+                    }
+                    aria-label="Toggle Fullscreen"
+                  >
+                    {isFullscreen ? (
+                      <>
+                        <Minimize2 className="w-3.5 h-3.5 text-primary" />
+                        <span className="hidden sm:inline">Exit Fullscreen</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="w-3.5 h-3.5 text-primary" />
+                        <span className="hidden sm:inline">Fullscreen</span>
+                        <span className="text-[10px] font-mono text-muted-foreground">(F)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Floating Quick Action Pill (When Notes Overlay is closed) */}
+                {!isOverlayOpen && (
+                  <div
+                    className={cn(
+                      "absolute z-30 transition-opacity duration-200 select-none",
+                      isFullscreen
+                        ? "top-4 right-4 opacity-90 hover:opacity-100"
+                        : "top-3 right-3 opacity-0 group-hover:opacity-100 hover:opacity-100",
+                    )}
+                  >
+                    <div className="flex items-center gap-1.5 p-1 rounded-md bg-surface-1/90 backdrop-blur-md border border-border-strong shadow-brutal text-xs font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsOverlayOpen(true);
+                          setIsOverlayMinimized(false);
+                        }}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded text-foreground hover:text-primary hover:bg-surface-2 transition-colors cursor-pointer"
+                        title="Open Live Notes Overlay (Alt+N)"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-primary" />
+                        <span>Live Notes</span>
+                        <span className="text-[10px] font-mono text-muted-foreground">
+                          (Alt+N)
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleToggleFullscreen}
+                        className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-surface-2 transition-colors cursor-pointer"
+                        title={
+                          isFullscreen
+                            ? "Exit Fullscreen (F)"
+                            : "Locus Fullscreen with Notes (F)"
+                        }
+                        aria-label="Toggle Fullscreen"
+                      >
+                        {isFullscreen ? (
+                          <Minimize2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* In-Player Floating Notes Overlay (Stream-Chat Style) */}
+                <NotesOverlay
+                  isOpen={isOverlayOpen}
+                  isMinimized={isOverlayMinimized}
+                  onClose={() => setIsOverlayOpen(false)}
+                  onToggleMinimize={() => setIsOverlayMinimized((prev) => !prev)}
+                  onToggleFullscreen={handleToggleFullscreen}
+                  notesContent={notesContent}
+                  onNotesChange={handleNotesChangeFromOverlay}
+                  currentTime={currentTime}
+                  isSaving={isSavingNotes}
+                  onSeek={(secs) => {
+                    playerRef.current?.seekTo(secs);
+                    playerRef.current?.play();
+                  }}
+                  isFullscreen={isFullscreen}
                 />
 
                 {/* Floating Glassmorphic Resume Overlay (Zero Layout Shift) */}
@@ -1517,7 +1686,7 @@ export default function WatchPage() {
                       onClick={() =>
                         setActivePanel((prev) => (prev === "notes" ? null : "notes"))
                       }
-                      title="Open Notes Studio"
+                      title="Open Notes Studio Sidebar"
                       className={cn(
                         "px-3 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 select-none",
                         activePanel === "notes"
@@ -1527,6 +1696,25 @@ export default function WatchPage() {
                     >
                       <FileText className="w-3.5 h-3.5" />
                       <span>Notes</span>
+                    </button>
+
+                    {/* Live Overlay Notes Toggle */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsOverlayOpen((prev) => !prev);
+                        setIsOverlayMinimized(false);
+                      }}
+                      title="Toggle Floating Live Notes Overlay (Alt+N)"
+                      className={cn(
+                        "px-2.5 text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 select-none",
+                        isOverlayOpen
+                          ? "bg-primary text-primary-foreground font-bold"
+                          : "text-muted-foreground hover:text-foreground hover:bg-surface-3",
+                      )}
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-accent" />
+                      <span className="hidden xl:inline">Overlay</span>
                     </button>
 
                     {/* Chapters (if any) */}
@@ -1594,6 +1782,30 @@ export default function WatchPage() {
                     aria-label="Toggle Cinema Mode"
                   >
                     {isTheaterMode ? (
+                      <Minimize2 className="w-4 h-4" />
+                    ) : (
+                      <Maximize2 className="w-4 h-4" />
+                    )}
+                  </button>
+
+                  {/* Locus Container Fullscreen Toggle (F) */}
+                  <button
+                    type="button"
+                    onClick={handleToggleFullscreen}
+                    className={cn(
+                      "h-9 w-9 rounded-md border-2 border-border-strong shadow-brutal-sm transition-all cursor-pointer flex items-center justify-center shrink-0 select-none",
+                      isFullscreen
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-surface-2 text-muted-foreground hover:text-foreground hover:bg-surface-3",
+                    )}
+                    title={
+                      isFullscreen
+                        ? "Exit Fullscreen (F)"
+                        : "Locus Fullscreen with Notes (F)"
+                    }
+                    aria-label="Toggle Fullscreen"
+                  >
+                    {isFullscreen ? (
                       <Minimize2 className="w-4 h-4" />
                     ) : (
                       <Maximize2 className="w-4 h-4" />

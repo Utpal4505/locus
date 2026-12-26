@@ -3,6 +3,7 @@
 import * as React from "react";
 import { AlertCircle, ExternalLink, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import type { PlaybackAdapter } from "@/lib/playback/playback-adapter";
 import { YouTubePlaybackAdapter } from "@/lib/playback/youtube-adapter";
 
@@ -29,6 +30,9 @@ interface YouTubePlayerProps {
   url: string;
   startSeconds?: number;
   controlsMode?: "locus" | "native";
+  isFullscreen?: boolean;
+  className?: string;
+  onRequestFullscreen?: () => void;
   onAdapterReady?: (adapter: PlaybackAdapter) => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onStateChange?: (state: number) => void;
@@ -74,6 +78,9 @@ export const YouTubePlayer = React.forwardRef<
     url,
     startSeconds = 0,
     controlsMode = "native",
+    isFullscreen = false,
+    className,
+    onRequestFullscreen,
     onAdapterReady,
     onTimeUpdate,
     onStateChange,
@@ -88,6 +95,9 @@ export const YouTubePlayer = React.forwardRef<
   const timeUpdateIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
 
   // Stable callback refs so changes in parent render never re-initialize the YouTube player
+  const onRequestFullscreenRef = React.useRef(onRequestFullscreen);
+  onRequestFullscreenRef.current = onRequestFullscreen;
+
   const onTimeUpdateRef = React.useRef(onTimeUpdate);
   onTimeUpdateRef.current = onTimeUpdate;
 
@@ -214,12 +224,16 @@ export const YouTubePlayer = React.forwardRef<
         }
       },
       requestFullscreen: () => {
-        try {
-          const iframe = document.getElementById(`yt-embed-${containerId}`);
-          if (iframe?.requestFullscreen) {
-            iframe.requestFullscreen();
-          }
-        } catch {}
+        if (onRequestFullscreenRef.current) {
+          onRequestFullscreenRef.current();
+        } else {
+          try {
+            const iframe = document.getElementById(`yt-embed-${containerId}`);
+            if (iframe?.requestFullscreen) {
+              iframe.requestFullscreen();
+            }
+          } catch {}
+        }
       },
     }),
     [containerId],
@@ -268,6 +282,7 @@ export const YouTubePlayer = React.forwardRef<
             controls: controlsMode === "locus" ? 0 : 1,
             modestbranding: 1,
             rel: 0,
+            fs: 0,
             iv_load_policy: 3,
             playsinline: 1,
             enablejsapi: 1,
@@ -358,7 +373,15 @@ export const YouTubePlayer = React.forwardRef<
   }, [youtubeVideoId, containerId, startSeconds, controlsMode, startTimePolling, stopTimePolling]);
 
   return (
-    <div className="relative w-full aspect-video bg-black rounded-lg overflow-hidden border-2 border-border-strong shadow-brutal">
+    <div
+      className={cn(
+        "relative w-full bg-black overflow-hidden transition-all duration-200",
+        isFullscreen
+          ? "w-full h-full aspect-video max-h-screen max-w-full flex items-center justify-center border-0 shadow-none rounded-none"
+          : "aspect-video rounded-lg border-2 border-border-strong shadow-brutal",
+        className,
+      )}
+    >
       {/* YouTube Player Mount Container */}
       <div
         id={`yt-embed-${containerId}`}
